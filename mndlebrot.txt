@@ -1,0 +1,285 @@
+#include <glad/glad.h>
+#include <GLFW/glfw3.h>
+#include <iostream>
+#include <cmath>
+
+void framebuffer_size_callback(GLFWwindow* window, int width, int height);
+void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
+void scroll_callback(GLFWwindow* window, double xoffset, double yoffset);
+void processInput(GLFWwindow* window);
+
+const unsigned int SCR_WIDTH = 1200;
+const unsigned int SCR_HEIGHT = 800;
+
+// Fractal parameters
+double centerX = -0.5;
+double centerY = 0.0;
+double zoom = 1.0;
+int maxIterations = 256;
+float colorShift = 0.0f;
+
+const char* vertexShaderSource = R"(
+#version 330 core
+layout (location = 0) in vec2 aPos;
+out vec2 FragCoord;
+void main()
+{
+    FragCoord = aPos;
+    gl_Position = vec4(aPos, 0.0, 1.0);
+}
+)";
+
+const char* fragmentShaderSource = R"(
+#version 330 core
+in vec2 FragCoord;
+out vec4 FragColor;
+
+uniform vec2 center;
+uniform float zoom;
+uniform int maxIter;
+uniform float colorShift;
+uniform vec2 resolution;
+
+vec3 hsv2rgb(vec3 c) {
+    vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+    vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+    return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+}
+
+void main()
+{
+    vec2 uv = FragCoord;
+    uv.x *= resolution.x / resolution.y;
+    
+    vec2 c = center + uv * zoom;
+    vec2 z = vec2(0.0);
+    
+    int i;
+    for(i = 0; i < maxIter; i++) {
+        // z = z^2 + c
+        float xtemp = z.x * z.x - z.y * z.y + c.x;
+        z.y = 2.0 * z.x * z.y + c.y;
+        z.x = xtemp;
+        
+        if(length(z) > 2.0) break;
+    }
+    
+    if(i == maxIter) {
+        FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    } else {
+        float smooth_i = float(i) + 1.0 - log(log(length(z)))/log(2.0);
+        float hue = mod(smooth_i * 0.015 + colorShift, 1.0);
+        vec3 color = hsv2rgb(vec3(hue, 0.8, 0.9));
+        FragColor = vec4(color, 1.0);
+    }
+}
+)";
+
+int main()
+{
+    // Initialize GLFW
+    if (!glfwInit())
+    {
+        std::cout << "Failed to initialize GLFW" << std::endl;
+        return -1;
+    }
+
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+
+#ifdef __APPLE__
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+#endif
+
+    // Create window
+    GLFWwindow* window = glfwCreateWindow(SCR_WIDTH, SCR_HEIGHT, "Fractal Explorer - Mouse: Pan | Scroll: Zoom | Arrow Keys: Color", NULL, NULL);
+    if (window == NULL)
+    {
+        std::cout << "Failed to create GLFW window" << std::endl;
+        glfwTerminate();
+        return -1;
+    }
+    glfwMakeContextCurrent(window);
+    glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
+    glfwSetMouseButtonCallback(window, mouse_button_callback);
+    glfwSetScrollCallback(window, scroll_callback);
+
+    // Initialize GLAD
+    if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
+    {
+        std::cout << "Failed to initialize GLAD" << std::endl;
+        return -1;
+    }
+
+    // Compile shaders
+    unsigned int vertexShader = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(vertexShader, 1, &vertexShaderSource, NULL);
+    glCompileShader(vertexShader);
+
+    int success;
+    char infoLog[512];
+    glGetShaderiv(vertexShader, GL_COMPILE_STATUS, &success);
+    if (!success)
+    {
+        glGetShaderInfoLog(vertexShader, 512, NULL, infoLog);
+        std::cout << "Vertex shader compilation failed:\n" << infoLog << std::endl;
+    }
+
+    unsigned int fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(fragmentShader, 1, &fragmentShaderSource, NULL);
+    glCompileShader(fragmentShader);
+
+    glGetShaderiv(fragmentShader, GL_COMPILE_STATUS, &success);
+    if (!success)
+    {
+        glGetShaderInfoLog(fragmentShader, 512, NULL, infoLog);
+        std::cout << "Fragment shader compilation failed:\n" << infoLog << std::endl;
+    }
+
+    unsigned int shaderProgram = glCreateProgram();
+    glAttachShader(shaderProgram, vertexShader);
+    glAttachShader(shaderProgram, fragmentShader);
+    glLinkProgram(shaderProgram);
+
+    glGetProgramiv(shaderProgram, GL_LINK_STATUS, &success);
+    if (!success)
+    {
+        glGetProgramInfoLog(shaderProgram, 512, NULL, infoLog);
+        std::cout << "Shader program linking failed:\n" << infoLog << std::endl;
+    }
+
+    glDeleteShader(vertexShader);
+    glDeleteShader(fragmentShader);
+
+    // Full-screen quad
+    float vertices[] = {
+        -1.0f, -1.0f,
+         1.0f, -1.0f,
+        -1.0f,  1.0f,
+         1.0f,  1.0f
+    };
+
+    unsigned int VBO, VAO;
+    glGenVertexArrays(1, &VAO);
+    glGenBuffers(1, &VBO);
+
+    glBindVertexArray(VAO);
+    glBindBuffer(GL_ARRAY_BUFFER, VBO);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+
+    std::cout << "Fractal Explorer Controls:\n";
+    std::cout << "- Click and drag to pan\n";
+    std::cout << "- Scroll to zoom in/out\n";
+    std::cout << "- Arrow keys to shift colors\n";
+    std::cout << "- +/- to increase/decrease detail\n";
+    std::cout << "- R to reset view\n";
+    std::cout << "- ESC to exit\n";
+
+    // Render loop
+    while (!glfwWindowShouldClose(window))
+    {
+        processInput(window);
+
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+
+        glUseProgram(shaderProgram);
+
+        int centerLoc = glGetUniformLocation(shaderProgram, "center");
+        int zoomLoc = glGetUniformLocation(shaderProgram, "zoom");
+        int maxIterLoc = glGetUniformLocation(shaderProgram, "maxIter");
+        int colorShiftLoc = glGetUniformLocation(shaderProgram, "colorShift");
+        int resolutionLoc = glGetUniformLocation(shaderProgram, "resolution");
+
+        glUniform2f(centerLoc, centerX, centerY);
+        glUniform1f(zoomLoc, zoom);
+        glUniform1i(maxIterLoc, maxIterations);
+        glUniform1f(colorShiftLoc, colorShift);
+        glUniform2f(resolutionLoc, SCR_WIDTH, SCR_HEIGHT);
+
+        glBindVertexArray(VAO);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+        glfwSwapBuffers(window);
+        glfwPollEvents();
+    }
+
+    glDeleteVertexArrays(1, &VAO);
+    glDeleteBuffers(1, &VBO);
+    glDeleteProgram(shaderProgram);
+
+    glfwTerminate();
+    return 0;
+}
+
+double lastMouseX = 0.0, lastMouseY = 0.0;
+bool dragging = false;
+
+void processInput(GLFWwindow* window)
+{
+    if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
+        glfwSetWindowShouldClose(window, true);
+
+    if (glfwGetKey(window, GLFW_KEY_LEFT) == GLFW_PRESS)
+        colorShift -= 0.01f;
+    if (glfwGetKey(window, GLFW_KEY_RIGHT) == GLFW_PRESS)
+        colorShift += 0.01f;
+
+    if (glfwGetKey(window, GLFW_KEY_EQUAL) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_KP_ADD) == GLFW_PRESS)
+        maxIterations = std::min(2048, maxIterations + 2);
+    if (glfwGetKey(window, GLFW_KEY_MINUS) == GLFW_PRESS || glfwGetKey(window, GLFW_KEY_KP_SUBTRACT) == GLFW_PRESS)
+        maxIterations = std::max(32, maxIterations - 2);
+
+    if (glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS) {
+        centerX = -0.5;
+        centerY = 0.0;
+        zoom = 1.0;
+        maxIterations = 256;
+        colorShift = 0.0f;
+    }
+
+    // Mouse panning
+    if (dragging) {
+        double mouseX, mouseY;
+        glfwGetCursorPos(window, &mouseX, &mouseY);
+
+        double dx = (mouseX - lastMouseX) / SCR_WIDTH * 2.0 * zoom;
+        double dy = (mouseY - lastMouseY) / SCR_HEIGHT * 2.0 * zoom;
+
+        centerX -= dx;
+        centerY += dy;
+
+        lastMouseX = mouseX;
+        lastMouseY = mouseY;
+    }
+}
+
+void framebuffer_size_callback(GLFWwindow* window, int width, int height)
+{
+    glViewport(0, 0, width, height);
+}
+
+void mouse_button_callback(GLFWwindow* window, int button, int action, int mods)
+{
+    if (button == GLFW_MOUSE_BUTTON_LEFT) {
+        if (action == GLFW_PRESS) {
+            dragging = true;
+            glfwGetCursorPos(window, &lastMouseX, &lastMouseY);
+        }
+        else if (action == GLFW_RELEASE) {
+            dragging = false;
+        }
+    }
+}
+
+void scroll_callback(GLFWwindow* window, double xoffset, double yoffset)
+{
+    if (yoffset > 0)
+        zoom *= 0.9;
+    else
+        zoom *= 1.1;
+}
